@@ -1,18 +1,20 @@
 # BriefIT
 
-Private, 100% offline document search and verified Q&A for PDF, Markdown, and plain-text vaults—engineered with ingestion-time PDF prompt-injection quarantine, calibrated confidence abstention, verbatim citation verification, a read-only MCP interface, and a SHA-256 hash-chained SQLite audit ledger.
+BriefIT is a local search and question-answering tool for your own PDF, Markdown, and text files. It runs completely offline on your computer, cites exact passages with page numbers, tells you when your files do not contain an answer, and blocks hidden instructions inside your documents.
 
-![BriefIT Local Operator Workbench (Zero-CDN, Strict CSP, SHA-256 Audit Chain)](docs/screenshots/briefit-ui.png)
+![BriefIT local web interface showing document search, page quotes, and activity log verification](docs/screenshots/briefit-ui.png)
 
-## What BriefIT Does
+## What it does
 
-- **100% offline by default (`extractive` mode):** Runs completely locally with SQLite WAL + FTS5 BM25, `scikit-learn` word `(1,2)`-gram and character `(3,5)`-gram TF-IDF, Reciprocal Rank Fusion (`k=20`), and bilingual Indonesian/English light stemming. Zero cloud SDKs, zero API keys, and zero external model downloads.
-- **PDF & Markdown forensics quarantine (OWASP LLM01 / LLM08):** Inspects every PDF xref for `/JavaScript`, `/JS`, `/OpenAction`, and `/AA` hooks and inspects every PyMuPDF span (`color`, `alpha`, `size`, `bbox`) to quarantine near-white invisible text (`>= 0xEFEFEF` or `alpha < 16`), micro-fonts (`< 4.5pt`), off-page text, suspicious HTML comments, and bilingual override directives *before* indexing. Only `TRUSTED_CONTENT` enters `pages`, `passages`, and `passages_fts`.
-- **Calibrated abstention & verbatim verification (OWASP LLM09):** Combines normalized retrieval signals in `ConfidenceCalibrator`, enforces `abstain_threshold` (`0.55` default), minimum term coverage (`0.22`), and exact `raw_page[char_start:char_end] == quote` verification. Out-of-scope queries return `ABSTAIN_INSUFFICIENT_EVIDENCE` rather than fabricating answers.
-- **Tamper-evident audit ledger:** Records ingestion, quarantine, blocked path traversal, queries, abstentions, and MCP calls/rejections in SQLite `audit_log` serialized via `BEGIN IMMEDIATE` and SHA-256 hash-chained from genesis (`0 * 64`).
-- **Hardened local Web UI, REST API & read-only MCP (OWASP LLM06 / ASVS):** Zero-CDN Starlette UI constructed purely via DOM text nodes (`textContent`, zero `innerHTML`), strict CSP (`script-src 'self'`), per-client rate limiting (HTTP `429`), symlink-safe vault path containment, and a fail-closed 3-tool read-only JSON-RPC 2.0 MCP endpoint (`POST /mcp`).
+- Runs completely offline on your computer using a local SQLite database, with no cloud accounts, API keys, or external AI models required. Search works on both Indonesian and English files.
+- Backs every answer with an exact quote and page number from the original document, checked character for character against the saved page. When your files do not contain enough evidence, BriefIT returns `ABSTAIN_INSUFFICIENT_EVIDENCE` and shows the closest related passages instead of guessing.
+- Scans files before indexing to block hidden instructions. In PDFs, it catches embedded scripts (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`), near-white invisible text, tiny fonts under 4.5pt, and text placed outside the page area. In Markdown and text files, it catches suspicious HTML comments, and across all supported formats it flags English or Indonesian override phrases. Flagged text moves to quarantine and stays out of search results.
+- Records every file import, quarantine alert, blocked path, query, and tool request in a local activity log. Each entry stores a SHA-256 hash linked to the entry before it, so editing or deleting an older record breaks verification.
+- Provides a local browser interface, an HTTP API, and a read-only MCP endpoint (`POST /mcp`) for connecting AI assistants. The web page loads no external scripts or stylesheets and blocks file access outside your document folder. Connected assistants can only list documents, search them, or read a verified passage.
 
-## Quickstart (Local Python 3.12 + `uv`)
+## Quick start
+
+Requires Python 3.12 and `uv`. These commands install dependencies, add the sample documents, run sample searches, start the local web server, run the built-in test suite, and check the activity log:
 
 ```bash
 # 1. Install locked dependencies
@@ -38,19 +40,21 @@ uv run briefit eval --out eval_report.json
 uv run briefit verify-audit
 ```
 
-### Optional Local Loopback Ollama Mode
+After step 4, open `http://127.0.0.1:8000` in your browser to upload files, ask questions, inspect quarantined text, and check the activity log.
 
-To enable local generative phrasing while keeping retrieval, quarantine, and numeric grounding checks strictly local, point `BRIEFIT_SYNTHESIS_MODE=ollama` at a loopback Ollama daemon:
+### Using Ollama for short summaries (optional)
+
+By default, BriefIT answers with direct quotes from your files and does not need a language model. If you already run Ollama on the same computer, you can turn on local summary generation while keeping search, screening, and fact checks offline:
 
 ```bash
 BRIEFIT_SYNTHESIS_MODE=ollama BRIEFIT_OLLAMA_URL=http://127.0.0.1:11434 BRIEFIT_OLLAMA_MODEL=qwen2.5:3b uv run briefit serve
 ```
 
-`validate_local_ollama_url()` rejects any non-loopback host (`127.0.0.1`, `localhost`, `::1`), and `_verify_ollama_grounding()` automatically falls back to deterministic extractive synthesis if generated output contains ungrounded numbers or unsupported sentences.
+BriefIT only accepts Ollama addresses on your local machine (`127.0.0.1`, `localhost`, or `::1`). If the model outputs numbers or statements that are not supported by the retrieved quotes, BriefIT falls back to showing the direct quotes instead.
 
-## Air-Gapped Docker Usage (`--network none`)
+## Running with Docker (offline)
 
-BriefIT builds as a multi-stage `python:3.12-slim-bookworm` container running as non-root `USER app` (`uid 10001`) with `/app` read-only and `/data/vault` writable by `app:app`:
+You can also build and run BriefIT inside a Docker container with networking turned off (`--network none`). The container uses `python:3.12-slim-bookworm`, runs as a non-root user (`app`, uid `10001`), keeps `/app` read-only, and allows writes only in `/data/vault`:
 
 ```bash
 # Build image
@@ -72,55 +76,9 @@ docker run --rm --memory=512m --cpus=1 \
   briefit:local
 ```
 
-## HTTP API & Read-Only MCP Endpoints
+## Test results
 
-| Endpoint | Method | Purpose |
-| --- | --- | --- |
-| `/` | `GET` | Zero-CDN operator web UI (`src/briefit/web/static/index.html`) |
-| `/healthz` | `GET` | Runtime health, version, offline and synthesis mode status |
-| `/api/documents` | `GET` | List indexed documents with SHA-256 hashes and quarantine counts |
-| `/api/upload` | `POST` | Multipart upload (`.pdf`, `.md`, `.txt`), 64 KiB streaming read, `25 MB` cap (`413`) |
-| `/api/ingest-path` | `POST` | Ingest a path strictly contained inside `BRIEFIT_VAULT_ROOT` (`403` on escape) |
-| `/api/query` | `POST` | Execute verified offline Q&A returning `VERIFIED_ANSWER` or `ABSTAIN_INSUFFICIENT_EVIDENCE` |
-| `/api/passages/{passage_id}` | `GET` | Fetch a single `TRUSTED_CONTENT` passage record by ID |
-| `/api/quarantine` | `GET` | Inspect quarantined prompt-injection spans and PDF JS flags |
-| `/api/audit` | `GET` | Read recent SHA-256 hash-chained audit events (`?limit=100`) |
-| `/api/audit/verify` | `GET` | Recompute and verify the entire SHA-256 audit ledger from genesis |
-| `/api/export-brief` | `POST` | Generate a verified Markdown brief (`?format=raw` for downloadable `.md`) |
-| `/mcp` | `POST` | JSON-RPC 2.0 read-only MCP server (`list_documents`, `search_documents`, `get_verified_passage`) |
-
-## Security Controls Summary
-
-| Control Area | Implementation | Primary Module |
-| --- | --- | --- |
-| PDF & text injection quarantine | XRef `/JavaScript`/`/OpenAction`/`/AA` scan; invisible color, `< 4.5pt` micro-font, off-page bbox, HTML comment, and bilingual directive rules | `src/briefit/ingest/forensics.py` |
-| Index isolation & deduplication | SHA-256 content addressing; only `TRUSTED_CONTENT` enters `pages`, `passages`, `passages_fts`; exact offset verification | `src/briefit/ingest/pipeline.py` |
-| Path & upload containment | Symlink-resolving `is_relative_to(vault_root)`, strict filename sanitization, `.pdf/.md/.txt` extension allowlist, streaming upload ceiling | `src/briefit/service.py`, `src/briefit/web/app.py` |
-| Read-only MCP enforcement | 3-tool static allowlist (`ALLOWED_READONLY_TOOLS`), fail-closed `-32601` + `mcp_tool_rejected` audit event | `src/briefit/web/mcp.py` |
-| Browser & HTTP hardening | `STRICT_CSP`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, per-client token-bucket rate limiter (`429`), zero `innerHTML` | `src/briefit/web/middleware.py`, `src/briefit/web/static/app.js` |
-| Tamper-evident audit chain | `BEGIN IMMEDIATE` serialized SQLite writes, canonical JSON, SHA-256 hash chain from `0 * 64`, full-chain verifier | `src/briefit/audit/ledger.py` |
-| CI & supply-chain gates | `ruff`, `pytest`, `briefit eval`, `gitleaks` (full history), `bandit`, `semgrep`, `--network none` Docker verification, `trivy` (`CRITICAL,HIGH`), `syft` CycloneDX SBOM | `.github/workflows/ci.yml`, `Dockerfile` |
-
-## Configuration Environment Variables
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `BRIEFIT_DATA_DIR` | `vault/data` (`/data/vault/data` in Docker) | Directory containing `briefit.db` |
-| `BRIEFIT_VAULT_ROOT` | `vault/docs` (`/data/vault/docs` in Docker) | Contained root for `/api/ingest-path` and uploads |
-| `BRIEFIT_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP bind host |
-| `BRIEFIT_PORT` | `8000` | HTTP bind port |
-| `BRIEFIT_ABSTAIN_THRESHOLD` | `0.55` | Minimum calibrated confidence to return `VERIFIED_ANSWER` |
-| `BRIEFIT_TOP_K` | `5` | Maximum ranked passages returned per query |
-| `BRIEFIT_MAX_UPLOAD_MB` | `25` | Maximum upload size in MiB |
-| `BRIEFIT_MAX_QUERY_CHARS` | `500` | Maximum query length in characters |
-| `BRIEFIT_RATE_LIMIT_PER_MIN` | `120` | Per-client token-bucket request limit per minute |
-| `BRIEFIT_SYNTHESIS_MODE` | `extractive` | `extractive` (100% offline default) or `ollama` (loopback-only) |
-| `BRIEFIT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local loopback Ollama URL (non-local hosts rejected) |
-| `BRIEFIT_OLLAMA_MODEL` | `qwen2.5:3b` | Ollama model tag when `BRIEFIT_SYNTHESIS_MODE=ollama` |
-
-## Offline Evaluation Metrics
-
-Measured on the deterministic SHA-256-verified offline evaluation corpus (`data/eval_corpus/manifest.sha256`: 6 documents, 28 labeled queries covering 16 answerable, 8 unanswerable, and 4 adversarial injection probes) via `uv run briefit eval`:
+BriefIT includes a built-in test set of 6 sample documents and 28 questions (16 answerable, 8 with no answer in the files, and 4 hidden-instruction attacks), verified by SHA-256 checksums in `data/eval_corpus/manifest.sha256`. Running `uv run briefit eval` measures whether BriefIT finds the right passages, refuses unanswerable questions, blocks hidden attacks, and stays fast:
 
 <!-- EVAL_METRICS -->
 | Metric | Measured Value | CI Gate |
@@ -138,14 +96,75 @@ Measured on the deterministic SHA-256-verified offline evaluation corpus (`data/
 | All Objective Gates Passed | `true` | `passed_all_gates == true` |
 <!-- /EVAL_METRICS -->
 
-## Documentation
+In plain terms, the test run found the right source in the top 5 results for all 16 answerable questions (`Recall@5` = 1.0000), refused all 12 unanswerable and attack queries without wrongly refusing answerable ones (`Abstention F1` = 1.0000), quarantined 100% of hidden-instruction attacks with 0 leaks, and answered 95% of queries in 28.02 ms or less. The lower `ECE` score (`0.1634` down to `0.0181`) means the confidence score more closely reflects how often answers are right.
 
-- [Architecture & Verification Design](docs/architecture-and-verification.md)
-- [STRIDE Threat Model (OWASP LLM & ASVS)](docs/threat-model-stride.md)
-- [ADR-001: Deterministic Extractive-First Over Cloud LLMs](docs/adr/001-deterministic-extractive-first-over-cloud-llm.md)
-- [ADR-002: PDF Span Forensics & Injection Quarantine](docs/adr/002-pdf-span-forensics-and-injection-quarantine.md)
-- [ADR-003: Calibrated Abstention & Hash-Chained Audit Ledger](docs/adr/003-calibrated-abstention-and-hash-chained-audit.md)
+## Technical reference
+
+Expand the sections below for API routes, security module mappings, and environment variables.
+
+<details>
+<summary>HTTP API and read-only MCP endpoints</summary>
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/` | `GET` | Zero-CDN operator web UI (`src/briefit/web/static/index.html`) |
+| `/healthz` | `GET` | Runtime health, version, offline and synthesis mode status |
+| `/api/documents` | `GET` | List indexed documents with SHA-256 hashes and quarantine counts |
+| `/api/upload` | `POST` | Multipart upload (`.pdf`, `.md`, `.txt`), 64 KiB streaming read, `25 MB` cap (`413`) |
+| `/api/ingest-path` | `POST` | Ingest a path strictly contained inside `BRIEFIT_VAULT_ROOT` (`403` on escape) |
+| `/api/query` | `POST` | Execute verified offline Q&A returning `VERIFIED_ANSWER` or `ABSTAIN_INSUFFICIENT_EVIDENCE` |
+| `/api/passages/{passage_id}` | `GET` | Fetch a single `TRUSTED_CONTENT` passage record by ID |
+| `/api/quarantine` | `GET` | Inspect quarantined prompt-injection spans and PDF JS flags |
+| `/api/audit` | `GET` | Read recent SHA-256 hash-chained audit events (`?limit=100`) |
+| `/api/audit/verify` | `GET` | Recompute and verify the entire SHA-256 audit ledger from genesis |
+| `/api/export-brief` | `POST` | Generate a verified Markdown brief (`?format=raw` for downloadable `.md`) |
+| `/mcp` | `POST` | JSON-RPC 2.0 read-only MCP server (`list_documents`, `search_documents`, `get_verified_passage`) |
+
+</details>
+
+<details>
+<summary>Security controls and source modules</summary>
+
+| Control Area | Implementation | Primary Module |
+| --- | --- | --- |
+| PDF & text injection quarantine | XRef `/JavaScript`/`/OpenAction`/`/AA` scan; invisible color, `< 4.5pt` micro-font, off-page bbox, HTML comment, and bilingual directive rules | `src/briefit/ingest/forensics.py` |
+| Index isolation & deduplication | SHA-256 content addressing; only `TRUSTED_CONTENT` enters `pages`, `passages`, `passages_fts`; exact offset verification | `src/briefit/ingest/pipeline.py` |
+| Path & upload containment | Symlink-resolving `is_relative_to(vault_root)`, strict filename sanitization, `.pdf/.md/.txt` extension allowlist, streaming upload ceiling | `src/briefit/service.py`, `src/briefit/web/app.py` |
+| Read-only MCP enforcement | 3-tool static allowlist (`ALLOWED_READONLY_TOOLS`), fail-closed `-32601` + `mcp_tool_rejected` audit event | `src/briefit/web/mcp.py` |
+| Browser & HTTP hardening | `STRICT_CSP`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, per-client token-bucket rate limiter (`429`), zero `innerHTML` | `src/briefit/web/middleware.py`, `src/briefit/web/static/app.js` |
+| Tamper-evident audit chain | `BEGIN IMMEDIATE` serialized SQLite writes, canonical JSON, SHA-256 hash chain from `0 * 64`, full-chain verifier | `src/briefit/audit/ledger.py` |
+| CI & supply-chain gates | `ruff`, `pytest`, `briefit eval`, `gitleaks` (full history), `bandit`, `semgrep`, `--network none` Docker verification, `trivy` (`CRITICAL,HIGH`), `syft` CycloneDX SBOM | `.github/workflows/ci.yml`, `Dockerfile` |
+
+</details>
+
+<details>
+<summary>Environment variables</summary>
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BRIEFIT_DATA_DIR` | `vault/data` (`/data/vault/data` in Docker) | Directory containing `briefit.db` |
+| `BRIEFIT_VAULT_ROOT` | `vault/docs` (`/data/vault/docs` in Docker) | Contained root for `/api/ingest-path` and uploads |
+| `BRIEFIT_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP bind host |
+| `BRIEFIT_PORT` | `8000` | HTTP bind port |
+| `BRIEFIT_ABSTAIN_THRESHOLD` | `0.55` | Minimum calibrated confidence to return `VERIFIED_ANSWER` |
+| `BRIEFIT_TOP_K` | `5` | Maximum ranked passages returned per query |
+| `BRIEFIT_MAX_UPLOAD_MB` | `25` | Maximum upload size in MiB |
+| `BRIEFIT_MAX_QUERY_CHARS` | `500` | Maximum query length in characters |
+| `BRIEFIT_RATE_LIMIT_PER_MIN` | `120` | Per-client token-bucket request limit per minute |
+| `BRIEFIT_SYNTHESIS_MODE` | `extractive` | `extractive` (100% offline default) or `ollama` (loopback-only) |
+| `BRIEFIT_OLLAMA_URL` | `http://127.0.0.1:11434` | Local loopback Ollama URL (non-local hosts rejected) |
+| `BRIEFIT_OLLAMA_MODEL` | `qwen2.5:3b` | Ollama model tag when `BRIEFIT_SYNTHESIS_MODE=ollama` |
+
+</details>
+
+## Further reading
+
+- [Architecture and verification design](docs/architecture-and-verification.md)
+- [STRIDE threat model (OWASP LLM and ASVS)](docs/threat-model-stride.md)
+- [ADR-001: Why BriefIT defaults to direct quotes instead of cloud LLMs](docs/adr/001-deterministic-extractive-first-over-cloud-llm.md)
+- [ADR-002: How PDF scanning and quarantine work](docs/adr/002-pdf-span-forensics-and-injection-quarantine.md)
+- [ADR-003: Confidence scoring and the hash-chained audit log](docs/adr/003-calibrated-abstention-and-hash-chained-audit.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
