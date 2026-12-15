@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BriefIT — Offline Verified Document Search &amp; Q&amp;A</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <h1 class="brand-title">BriefIT</h1>
+      <span class="brand-subtitle">Private 100% Offline Document Search &amp; Verified Q&amp;A</span>
+    </div>
+    <div class="topbar-status">
+      <span class="pill pill-neutral" id="offline-pill">100% Offline</span>
+      <span class="pill pill-neutral" id="synthesis-pill">Mode: extractive</span>
+      <span class="pill pill-neutral" id="audit-pill">Audit Chain: Checking...</span>
+      <button type="button" class="btn btn-secondary btn-sm" id="verify-chain-top-btn">
+        Verify SHA-256 Chain
+      </button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar" aria-label="Vault &amp; Security Controls">
+      <section class="panel upload-panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Ingest Document</h2>
+          <span class="meta-hint">PDF, MD, TXT</span>
+        </div>
+        <form id="upload-form" class="upload-form">
+          <label for="file-input" class="file-label">Choose local file to index</label>
+          <input
+            type="file"
+            id="file-input"
+            name="file"
+            accept=".pdf,.md,.txt"
+            class="file-input"
+            required
+          >
+          <button type="submit" class="btn btn-primary btn-full" id="upload-btn">
+            Upload PDF / MD / TXT
+          </button>
+        </form>
+        <p id="upload-feedback" class="feedback-line is-hidden" role="status" aria-live="polite"></p>
+      </section>
+
+      <nav class="rail-tabs" aria-label="Vault Views">
+        <button
+          type="button"
+          class="rail-tab is-active"
+          id="tab-btn-documents"
+          data-tab="documents"
+        >
+          Documents <span class="tab-count" id="count-documents">0</span>
+        </button>
+        <button
+          type="button"
+          class="rail-tab"
+          id="tab-btn-quarantine"
+          data-tab="quarantine"
+        >
+          Quarantine <span class="tab-count" id="count-quarantine">0</span>
+        </button>
+        <button
+          type="button"
+          class="rail-tab"
+          id="tab-btn-audit"
+          data-tab="audit"
+        >
+          Audit <span class="tab-count" id="count-audit">0</span>
+        </button>
+      </nav>
+
+      <section class="rail-pane" id="pane-documents" aria-labelledby="tab-btn-documents">
+        <div class="pane-toolbar">
+          <span class="pane-caption">Indexed Local Vault</span>
+          <button type="button" class="btn btn-ghost btn-xs" id="refresh-docs-btn">Refresh</button>
+        </div>
+        <div id="documents-list" class="card-stack"></div>
+      </section>
+
+      <section class="rail-pane is-hidden" id="pane-quarantine" aria-labelledby="tab-btn-quarantine">
+        <div class="pane-toolbar">
+          <span class="pane-caption">Prompt-Injection &amp; Hostile Span Quarantine</span>
+          <button type="button" class="btn btn-ghost btn-xs" id="refresh-quarantine-btn">
+            Refresh
+          </button>
+        </div>
+        <div id="quarantine-list" class="card-stack"></div>
+      </section>
+
+      <section class="rail-pane is-hidden" id="pane-audit" aria-labelledby="tab-btn-audit">
+        <div class="pane-toolbar">
+          <span class="pane-caption">SHA-256 Hash-Chained Ledger</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="verify-chain-rail-btn">
+            Verify SHA-256 Chain
+          </button>
+        </div>
+        <div id="audit-verify-banner" class="verify-banner is-hidden" role="status" aria-live="polite"></div>
+        <div id="audit-list" class="card-stack"></div>
+      </section>
+    </aside>
+
+    <main class="main-pane">
+      <div class="reading-column">
+        <section class="query-section">
+          <div class="section-intro">
+            <h2 class="section-heading">Ask Your Local Vault</h2>
+            <p class="section-desc">
+              Every answer is grounded in exact verbatim excerpts with calibrated confidence.
+              When evidence is insufficient, BriefIT abstains rather than fabricating claims.
+            </p>
+          </div>
+
+          <form id="query-form" class="query-form">
+            <label for="query-input" class="sr-only">Question</label>
+            <textarea
+              id="query-input"
+              name="query"
+              rows="3"
+              maxlength="500"
+              class="query-textarea"
+              placeholder="Ask a specific question grounded in your indexed documents..."
+              required
+            ></textarea>
+            <div class="query-actions">
+              <span class="char-counter" id="query-char-count">0 / 500</span>
+              <div class="action-buttons">
+                <button type="button" class="btn btn-secondary" id="export-brief-btn">
+                  Export Verified Markdown
+                </button>
+                <button type="submit" class="btn btn-primary" id="search-btn">
+                  Search &amp; Verify
+                </button>
+              </div>
+            </div>
+          </form>
+          <p id="query-error" class="feedback-line feedback-error is-hidden" role="alert"></p>
+        </section>
+
+        <section id="empty-state" class="empty-state">
+          <h3 class="empty-title">Ready for Verified Retrieval</h3>
+          <p class="empty-body">
+            Upload a PDF, Markdown, or text file on the left, then submit a question above.
+            Citations are verified verbatim against stored page text and audited in a local
+            tamper-evident SQLite SHA-256 ledger.
+          </p>
+        </section>
+
+        <section id="result-section" class="result-section is-hidden" aria-live="polite">
+          <div id="status-banner" class="status-banner">
+            <div class="status-banner-left">
+              <span id="status-badge" class="status-badge"></span>
+              <span id="status-meta" class="status-meta"></span>
+            </div>
+            <div class="status-banner-right">
+              <span id="latency-readout" class="mono-tag"></span>
+            </div>
+          </div>
+
+          <div class="confidence-block">
+            <div class="confidence-header">
+              <span class="confidence-label">Calibrated Confidence</span>
+              <span id="confidence-numbers" class="confidence-numbers mono-text"></span>
+            </div>
+            <progress id="confidence-progress" class="confidence-progress" max="100" value="0"></progress>
+          </div>
+
+          <article class="summary-block">
+            <h3 class="block-label" id="summary-heading">Verified Summary</h3>
+            <p id="summary-text" class="summary-text"></p>
+            <p id="abstention-reason" class="abstention-reason is-hidden"></p>
+          </article>
+
+          <section id="citations-block" class="citations-block is-hidden">
+            <div class="block-header">
+              <h3 class="block-label">Verified Verbatim Citations</h3>
+              <span id="citations-count" class="meta-hint"></span>
+            </div>
+            <div id="citations-list" class="citation-stack"></div>
+          </section>
+
+          <section id="nearmiss-block" class="citations-block nearmiss-block is-hidden">
+            <div class="block-header">
+              <h3 class="block-label">Near-Miss Inspection (Below Abstention Threshold)</h3>
+              <span id="nearmiss-count" class="meta-hint"></span>
+            </div>
+            <p class="nearmiss-note">
+              These passages scored below the calibrated verification threshold and are shown
+              strictly for operator transparency.
+            </p>
+            <div id="nearmiss-list" class="citation-stack"></div>
+          </section>
+        </section>
+
+        <section id="markdown-export-section" class="export-section is-hidden">
+          <div class="block-header">
+            <h3 class="block-label">Exported Verified Markdown Brief</h3>
+            <div class="export-controls">
+              <button type="button" class="btn btn-secondary btn-xs" id="copy-md-btn">
+                Copy Markdown
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs" id="download-md-btn">
+                Download .md
+              </button>
+              <button type="button" class="btn btn-ghost btn-xs" id="close-md-btn">
+                Close
+              </button>
+            </div>
+          </div>
+          <pre id="markdown-preview" class="markdown-preview"></pre>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

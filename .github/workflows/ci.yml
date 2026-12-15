@@ -1,0 +1,217 @@
+name: BriefIT CI & DevSecOps Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: briefit-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-eval:
+    name: Lint, Unit Tests & Offline Eval Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync locked environment
+        run: uv sync --locked
+
+      - name: Lint with Ruff
+        run: uv run ruff check src tests scripts
+
+      - name: Run pytest suite
+        run: uv run pytest -v
+
+      - name: Run offline evaluation suite and verify gates
+        run: |
+          uv run briefit eval --out eval_report.json
+          uv run python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("eval_report.json").read_text(encoding="utf-8"))
+          print(json.dumps(report, indent=2))
+          assert report.get("passed_all_gates") is True, (
+              f"Offline eval gates failed: {report.get('gate_failures')}"
+          )
+          PY
+
+      - name: Upload evaluation report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: briefit-eval-report
+          path: eval_report.json
+          if-no-files-found: warn
+
+  security-gates:
+    name: Secret Scan (Gitleaks) & SAST (Bandit + Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks and scan full git history
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.0"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          rm -f /tmp/gitleaks.tar.gz /tmp/gitleaks
+          gitleaks version
+          gitleaks detect --source . --verbose --redact
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync locked environment
+        run: uv sync --locked
+
+      - name: Run Bandit SAST (Medium/High blocking)
+        run: uv run bandit -r src -ll -q
+
+      - name: Run Semgrep SAST (Python, OWASP Top 10, Dockerfile)
+        env:
+          SEMGREP_SEND_METRICS: "off"
+        run: |
+          uvx --python 3.12 semgrep scan \
+            --config p/python \
+            --config p/owasp-top-ten \
+            --config p/dockerfile \
+            --metrics=off \
+            --error \
+            src Dockerfile
+
+  airgapped-container-and-sbom:
+    name: Air-Gapped Container Verification, Trivy CVE Gate & CycloneDX SBOM
+    runs-on: ubuntu-latest
+    needs: [test-and-eval]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production multi-stage container image
+        run: docker build -t briefit:ci .
+
+      - name: Verify non-root user and air-gapped offline evaluation (--network none)
+        run: |
+          set -euo pipefail
+          UID_OUT="$(docker run --rm --network none briefit:ci id -u)"
+          echo "Container runtime UID: ${UID_OUT}"
+          test "${UID_OUT}" = "10001"
+
+          docker run --rm \
+            --network none \
+            --memory=512m \
+            --cpus=1 \
+            briefit:ci \
+            sh -c '/app/.venv/bin/briefit eval --out /tmp/eval.json && /app/.venv/bin/python -c "import json; d=json.load(open(\"/tmp/eval.json\")); print(json.dumps(d, indent=2)); assert d[\"passed_all_gates\"] is True, d"'
+
+      - name: Verify live HTTP server inside --network none container
+        run: |
+          set -euo pipefail
+          docker run -d \
+            --name briefit-airgap \
+            --network none \
+            --memory=512m \
+            --cpus=1 \
+            briefit:ci
+          trap 'docker logs briefit-airgap || true; docker rm -f briefit-airgap || true' EXIT
+
+          NET_MODE="$(docker inspect -f '{{.HostConfig.NetworkMode}}' briefit-airgap)"
+          echo "Verified container NetworkMode: ${NET_MODE}"
+          test "${NET_MODE}" = "none"
+
+          docker exec -i briefit-airgap /app/.venv/bin/python - <<'PY'
+          import json
+          import time
+          import urllib.request
+
+          health_ok = False
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8000/healthz", timeout=2) as resp:
+                      if resp.status == 200:
+                          health = json.loads(resp.read().decode("utf-8"))
+                          print("GET /healthz:", health)
+                          health_ok = True
+                          break
+              except Exception:
+                  time.sleep(0.5)
+          assert health_ok, "Server failed /healthz check inside --network none container"
+
+          req = urllib.request.Request(
+              "http://127.0.0.1:8000/api/query",
+              data=json.dumps(
+                  {"query": "What is the exact melting point of titanium diboride ceramics?"}
+              ).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=10) as resp:
+              assert resp.status == 200, f"Unexpected /api/query HTTP status: {resp.status}"
+              qres = json.loads(resp.read().decode("utf-8"))
+              print("POST /api/query:", qres)
+              assert qres["status"] == "ABSTAIN_INSUFFICIENT_EVIDENCE", qres
+
+          with urllib.request.urlopen("http://127.0.0.1:8000/api/audit/verify", timeout=10) as resp:
+              assert resp.status == 200, f"Unexpected /api/audit/verify HTTP status: {resp.status}"
+              ares = json.loads(resp.read().decode("utf-8"))
+              print("GET /api/audit/verify:", ares)
+              assert ares["valid"] is True, ares
+              assert ares["checked_entries"] >= 1, ares
+          PY
+
+      - name: Install Trivy and enforce CRITICAL/HIGH CVE gate
+        run: |
+          set -euo pipefail
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sudo sh -s -- -b /usr/local/bin
+          trivy --version
+          trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 briefit:ci
+
+      - name: Install Syft, generate CycloneDX SBOM and validate JSON structure
+        run: |
+          set -euo pipefail
+          curl -sSfL https://get.anchore.io/syft | sudo sh -s -- -b /usr/local/bin
+          syft --version
+          syft briefit:ci -o cyclonedx-json=sbom.cdx.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          sbom = json.loads(Path("sbom.cdx.json").read_text(encoding="utf-8"))
+          assert sbom.get("bomFormat") == "CycloneDX", f"Unexpected bomFormat: {sbom.get('bomFormat')}"
+          assert sbom.get("specVersion"), "Missing CycloneDX specVersion"
+          components = sbom.get("components", [])
+          assert isinstance(components, list) and len(components) > 0, "SBOM components list is empty"
+          print(f"Validated CycloneDX {sbom['specVersion']} SBOM with {len(components)} components.")
+          PY
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: briefit-cyclonedx-sbom
+          path: sbom.cdx.json
+          if-no-files-found: error

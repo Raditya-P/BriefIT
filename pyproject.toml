@@ -1,0 +1,52 @@
+[project]
+name = "briefit"
+version = "0.1.0"
+description = "Private 100% offline document search and verified Q&A with calibrated abstention, PDF prompt-injection quarantine, and tamper-evident audit logging."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12,<3.13"
+authors = [{ name = "Raditya Pratama" }]
+dependencies = [
+    "pymupdf>=1.24.10,<1.27.0",
+    "numpy>=2.1.0,<3.0.0",
+    "scipy>=1.14.0,<2.0.0",
+    "scikit-learn>=1.5.2,<2.0.0",
+    "starlette>=0.45.0,<1.0.0",
+    "uvicorn>=0.32.0,<1.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "python-multipart>=0.0.20,<1.0.0",
+    "httpx>=0.28.0,<1.0.0",
+]
+
+[project.scripts]
+briefit = "briefit.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "pytest-asyncio>=0.24.0,<1.0.0",
+    "ruff>=0.8.0,<1.0.0",
+    "bandit>=1.8.0,<2.0.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/briefit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/build_eval_corpus.py" = ["E501"]
