@@ -111,7 +111,7 @@ Aturan firewall iptables pada gerbang utama menerapkan kebijakan default-deny un
 masuk, mengizinkan sesi stateful ESTABLISHED dan RELATED, serta membatasi laju koneksi SSH
 hanya dari rentang CIDR manajemen tertentu.
 """
-    path.write_text(content, encoding="utf-8")
+    path.write_text(content, encoding="utf-8", newline="\n")
 
 
 def build() -> None:
@@ -457,7 +457,11 @@ def build() -> None:
     ]
 
     q_path = CORPUS_DIR / "questions.json"
-    q_path.write_text(json.dumps(questions, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    q_path.write_text(
+        json.dumps(questions, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     # Write SHA-256 manifest for provenance verification
     manifest_lines = []
@@ -466,7 +470,9 @@ def build() -> None:
             digest = hashlib.sha256(f.read_bytes()).hexdigest()
             manifest_lines.append(f"{digest}  docs/{f.name}")
     manifest_lines.append(f"{hashlib.sha256(q_path.read_bytes()).hexdigest()}  questions.json")
-    (CORPUS_DIR / "manifest.sha256").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    (CORPUS_DIR / "manifest.sha256").write_text(
+        "\n".join(manifest_lines) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"Built eval corpus: {len(list(DOCS_DIR.iterdir()))} docs, {len(questions)} labeled queries.")
 
 

@@ -1,0 +1,4 @@
+* text=auto eol=lf
+data/eval_corpus/** binary
+*.pdf binary
+*.png binary
